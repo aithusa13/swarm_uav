@@ -112,5 +112,4 @@ Each package uses its own namespace (`/drone1`, `/drone2`, or none). Running two
 
 ## Status
 
-Capstone version. Currently being integrated with the swarm formation control layer.
-Waypoints in `carrier.py` are set for a specific SITL home location and should be adjusted before running.
+Capstone version of the heterogeneous swarm (1 carrier + 4 mini UAVs). Waypoints in `carrier.py` are set for a specific SITL home location and should be adjusted before running.
