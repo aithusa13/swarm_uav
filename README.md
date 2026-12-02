@@ -2,6 +2,11 @@
 
 Capstone project. 5-UAV swarm (1 carrier plus 4 mini UAVs) in ROS Noetic with MAVROS over ArduPilot SITL. Each role lives in its own self-contained ROS package.
 
+Human tracking and area scanning running together (Gazebo SITL):
+
+https://github.com/user-attachments/assets/c50911b6-f2ec-4317-af88-800bc60264ef
+
+
 ## Stack
 
 - ROS Noetic on Ubuntu 20.04
@@ -18,6 +23,9 @@ Capstone project. 5-UAV swarm (1 carrier plus 4 mini UAVs) in ROS Noetic with MA
 - MobileNet SSD detection, SORT tracking, red-uniform authorization
 - PID follow (distance, lateral, yaw)
 - Publishes custom `PersonBBox` message
+
+Hardware
+- Deployed on a Jetson onboard a real UAV and flight-tested, with a Logitech USB webcam and a TF02-Pro single-point LiDAR rangefinder.
 
 Requires
 
@@ -100,6 +108,9 @@ rosrun human_tracking person_tracker.py
 
 Each package uses its own namespace (`/drone1`, `/drone2`, or none). Running two packages on the same namespace against one simulated drone will cause setpoint conflicts.
 
-## Note
 
-Still under active development. Known gaps include placeholder parameters, hard coded waypoints that must be adapted to a specific SITL home location, and limited error handling. Current form reflects the end of the capstone period and is being improved.
+
+## Status
+
+Capstone version. Currently being integrated with the swarm formation control layer.
+Waypoints in `carrier.py` are set for a specific SITL home location and should be adjusted before running.
