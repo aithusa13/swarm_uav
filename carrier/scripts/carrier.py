@@ -1,18 +1,84 @@
 #!/usr/bin/env python3
+import math
+import itertools
+
 import rospy
 from mavros_msgs.srv import CommandBool, SetMode, CommandTOL
 from mavros_msgs.msg import State
 from mavros_msgs.msg import GlobalPositionTarget
+from sensor_msgs.msg import NavSatFix
+from std_msgs.msg import Float64
 
 
 current_state = None
+current_fix = None
+current_rel_alt = None
+
 
 def state_cb(msg):
     global current_state
     current_state = msg
 
-def goto_position_and_wait(latitude, longitude, altitude, wait_seconds=45, label=""):
-    pub = rospy.Publisher('/mavros/setpoint_raw/global', GlobalPositionTarget, queue_size=10)
+
+def fix_cb(msg):
+    global current_fix
+    current_fix = msg
+
+
+def rel_alt_cb(msg):
+    global current_rel_alt
+    current_rel_alt = msg.data
+
+
+def haversine(lat1, lon1, lat2, lon2):
+    """Great-circle distance in meters between two lat/lon points."""
+    R = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * R * math.asin(math.sqrt(a))
+
+
+def route_length(home, order):
+    """Total length of home -> waypoints (in given order) -> home."""
+    total = 0.0
+    prev = home
+    for wp in order:
+        total += haversine(prev[0], prev[1], wp["lat"], wp["lon"])
+        prev = (wp["lat"], wp["lon"])
+    total += haversine(prev[0], prev[1], home[0], home[1])
+    return total
+
+
+def brute_force_order(home, waypoints):
+    """Try every permutation of waypoints and return the shortest closed route."""
+    best_order = None
+    best_len = float("inf")
+    n_checked = 0
+
+    for perm in itertools.permutations(waypoints):
+        n_checked += 1
+        length = route_length(home, perm)
+        labels = " -> ".join(wp["label"] for wp in perm)
+        rospy.logdebug(f"[BF] {labels}: {length:.1f} m")
+        if length < best_len:
+            best_len = length
+            best_order = list(perm)
+
+    rospy.loginfo(f"[BF] Checked {n_checked} permutations")
+    rospy.loginfo(
+        "[BF] Best route: HOME -> "
+        + " -> ".join(wp["label"] for wp in best_order)
+        + f" -> HOME ({best_len:.1f} m)"
+    )
+    return best_order, best_len
+
+
+def goto_position_and_wait(pub, latitude, longitude, altitude, wait_seconds=45, label="",
+                           arrive_radius=1.0, alt_tol=0.5, timeout=60.0):
+    """Publish target until the drone is within arrive_radius (m) horizontally
+    and alt_tol (m) vertically, then hold the target for wait_seconds."""
     rate = rospy.Rate(10)
 
     goal = GlobalPositionTarget()
@@ -33,20 +99,37 @@ def goto_position_and_wait(latitude, longitude, altitude, wait_seconds=45, label
 
     rospy.loginfo(f"[{label}] Going to target: lat={latitude}, lon={longitude}, alt={altitude}")
 
-    for _ in range(200):
+    start = rospy.Time.now()
+    reached = False
+    while not rospy.is_shutdown():
         goal.header.stamp = rospy.Time.now()
         pub.publish(goal)
+
+        if current_fix is not None and current_rel_alt is not None:
+            dist = haversine(current_fix.latitude, current_fix.longitude, latitude, longitude)
+            alt_err = abs(current_rel_alt - altitude)
+            rospy.loginfo_throttle(2, f"[{label}] dist={dist:.2f} m, alt_err={alt_err:.2f} m")
+            if dist < arrive_radius and alt_err < alt_tol:
+                reached = True
+                break
+
+        if (rospy.Time.now() - start).to_sec() > timeout:
+            break
         rate.sleep()
 
-    rospy.loginfo(f"[{label}] Target reached (assumed). Waiting {wait_seconds}s...")
+    if reached:
+        rospy.loginfo(f"[{label}] Target reached. Waiting {wait_seconds}s...")
+    else:
+        rospy.logwarn(f"[{label}] Arrival timeout ({timeout:.0f}s). Waiting {wait_seconds}s anyway...")
 
-    wait_iterations = int(wait_seconds * 10)
-    for _ in range(wait_iterations):
+    wait_end = rospy.Time.now() + rospy.Duration(wait_seconds)
+    while not rospy.is_shutdown() and rospy.Time.now() < wait_end:
         goal.header.stamp = rospy.Time.now()
         pub.publish(goal)
         rate.sleep()
 
     rospy.loginfo(f"[{label}] Wait complete.")
+    return reached
 
 
 def return_to_launch():
@@ -67,6 +150,11 @@ def main():
 
     rospy.init_node('guided_arm_takeoff_node')
     rospy.Subscriber('mavros/state', State, state_cb)
+    rospy.Subscriber('mavros/global_position/global', NavSatFix, fix_cb)
+    rospy.Subscriber('mavros/global_position/rel_alt', Float64, rel_alt_cb)
+
+    # Single setpoint publisher shared by all waypoints
+    setpoint_pub = rospy.Publisher('/mavros/setpoint_raw/global', GlobalPositionTarget, queue_size=10)
 
     rospy.wait_for_service('mavros/cmd/arming')
     rospy.wait_for_service('mavros/set_mode')
@@ -83,6 +171,23 @@ def main():
         rate.sleep()
 
     rospy.loginfo("FCU connected")
+
+    # Home position = GPS fix before takeoff (used for route planning)
+    while not rospy.is_shutdown() and current_fix is None:
+        rospy.loginfo_throttle(2, "Waiting for GPS fix...")
+        rate.sleep()
+    home = (current_fix.latitude, current_fix.longitude)
+    rospy.loginfo(f"Home position: lat={home[0]}, lon={home[1]}")
+
+    waypoints = [
+        {"lat": -35.3632421, "lon": 149.1651000, "alt": 3.0, "label": "Point 1"},
+        {"lat": -35.3635000, "lon": 149.1655000, "alt": 3.0, "label": "Point 2"},
+        {"lat": -35.3638000, "lon": 149.1650000, "alt": 3.0, "label": "Point 3"},
+        {"lat": -35.3640000, "lon": 149.1645000, "alt": 3.0, "label": "Point 4"},
+    ]
+
+    # Brute-force route planning before takeoff
+    best_order, _ = brute_force_order(home, waypoints)
 
     last_request = rospy.Time.now()
     while not rospy.is_shutdown():
@@ -117,15 +222,9 @@ def main():
 
     rospy.sleep(10)
 
-    waypoints = [
-        {"lat": -35.3632421, "lon": 149.1651000, "alt": 3.0, "label": "Point 1"},
-        {"lat": -35.3635000, "lon": 149.1655000, "alt": 3.0, "label": "Point 2"},
-        {"lat": -35.3638000, "lon": 149.1650000, "alt": 3.0, "label": "Point 3"},
-        {"lat": -35.3640000, "lon": 149.1645000, "alt": 3.0, "label": "Point 4"},
-    ]
-
-    for wp in waypoints:
+    for wp in best_order:
         goto_position_and_wait(
+            setpoint_pub,
             latitude=wp["lat"],
             longitude=wp["lon"],
             altitude=wp["alt"],
