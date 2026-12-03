@@ -78,14 +78,14 @@ Requires
 
 ### carrier
 
-- Visits configured GPS waypoints in GUIDED mode
-- Dwells at each waypoint for a set duration
+- Brute-force route planning in C++: evaluates every ordering of the target zones and selects the shortest closed route from home
+- Visits the zones in that order in GUIDED mode, holding 45 s at each
 - Returns to launch at the end
 
 Requires
 
-- MAVROS with global position fix
-- Waypoint list in `carrier.py` must be edited for the actual SITL home location
+- MAVROS with `global_position/global` and `global_position/rel_alt`
+- Single drone (no namespace prefix)
 
 ## Build
 
@@ -112,4 +112,4 @@ Each package uses its own namespace (`/drone1`, `/drone2`, or none). Running two
 
 ## Status
 
-Capstone version of the heterogeneous swarm (1 carrier + 4 mini UAVs). Waypoints in `carrier.py` are set for a specific SITL home location and should be adjusted before running.
+Capstone version of the heterogeneous swarm (1 carrier + 4 mini UAVs). Waypoints in `carrier_node.cpp` are set for the default ArduPilot SITL home location and should be adjusted for other locations.
